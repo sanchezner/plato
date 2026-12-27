@@ -3,7 +3,7 @@
   import Header from "./Header.svelte";
   import Terminal from "./Terminal.svelte";
   import { getBackend } from "./backend";
-  import type { Entry, Unlisten } from "./types";
+  import type { CommandInfo, Entry, SessionSummary, Unlisten } from "./types";
 
   const backend = getBackend();
 
@@ -11,6 +11,9 @@
   let entries = $state<Entry[]>([]);
   let history = $state<string[]>([]);
   let fullscreen = $state(false);
+  let sessionId = $state(1);
+  let sessions = $state<SessionSummary[]>([]);
+  let commands = $state<CommandInfo[]>([]);
   let localId = -1;
   const seen = new Set<number>();
 
@@ -80,6 +83,15 @@
           backend.onWindowState((value) => {
             fullscreen = value;
           }),
+          backend.onSessionsUpdated((next) => {
+            sessions = next;
+          }),
+          backend.onSessionSwitched((payload) => {
+            sessionId = payload.sessionId;
+            title = payload.title;
+            entries = payload.entries;
+            for (const entry of payload.entries) seen.add(entry.id);
+          }),
         ]);
         if (disposed) {
           listeners.forEach((unlisten) => unlisten());
@@ -93,6 +105,9 @@
         title = snapshot.title;
         fullscreen = snapshot.fullscreen;
         history = snapshot.history;
+        sessionId = snapshot.sessionId;
+        sessions = snapshot.sessions;
+        commands = snapshot.commands;
 
         const snapshotIds = new Set(snapshot.entries.map((entry) => entry.id));
         const extras = entries.filter((entry) => !snapshotIds.has(entry.id));
@@ -114,5 +129,15 @@
 
 <div class={fullscreen ? "app fullscreen" : "app"}>
   <Header {title} {fullscreen} />
-  <Terminal {entries} {history} {onSubmit} {onClear} {onHide} {onPromptReady} />
+  <Terminal
+    {entries}
+    {history}
+    {sessionId}
+    {sessions}
+    {commands}
+    {onSubmit}
+    {onClear}
+    {onHide}
+    {onPromptReady}
+  />
 </div>

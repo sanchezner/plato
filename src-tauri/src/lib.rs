@@ -1,25 +1,17 @@
-use serde::{Deserialize, Serialize};
+mod commands;
+mod plato;
+mod storage;
+
+use commands::CommandInfo;
+use plato::{CoreEvent, Plato};
+use serde::Serialize;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
+use storage::entries::Entry;
+use storage::sessions::SessionSummary;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum EntryKind {
-    User,
-    Agent,
-    System,
-    Error,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    id: u64,
-    kind: EntryKind,
-    content: String,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,49 +20,58 @@ struct Snapshot {
     entries: Vec<Entry>,
     history: Vec<String>,
     fullscreen: bool,
+    session_id: i64,
+    sessions: Vec<SessionSummary>,
+    commands: Vec<CommandInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSwitchedPayload {
+    session_id: i64,
+    title: String,
+    entries: Vec<Entry>,
 }
 
 struct AppState {
-    title: String,
-    entries: Vec<Entry>,
-    history: Vec<String>,
-    next_id: u64,
+    plato: Plato,
     started: Instant,
     timing: bool,
     reopen_started: Option<Instant>,
 }
 
-fn fake_entries(count: usize) -> Vec<Entry> {
-    let mut entries = Vec::with_capacity(count);
-    for i in 0..count {
-        let kind = match i % 4 {
-            0 => EntryKind::User,
-            1 => EntryKind::Agent,
-            2 => EntryKind::System,
-            _ => EntryKind::Error,
-        };
-        let content = if i % 37 == 5 {
-            format!("line {i} one\nline {i} two\nline {i} three")
-        } else if i % 53 == 9 {
-            format!(
-                "long wrapped line {i} {}",
-                "the quick brown fox jumps over the lazy dog ".repeat(4)
-            )
-        } else {
-            match kind {
-                EntryKind::User => format!("user line {i}"),
-                EntryKind::Agent => format!("agent reply {i} · something short"),
-                EntryKind::System => format!("system note {i}"),
-                EntryKind::Error => format!("error line {i}"),
-            }
-        };
-        entries.push(Entry {
-            id: (i as u64) + 1,
-            kind,
-            content,
-        });
+fn emit_events(app: &tauri::AppHandle, events: Vec<CoreEvent>) -> Result<(), String> {
+    for event in events {
+        match event {
+            CoreEvent::EntryAdded(entry) => app
+                .emit("entry-added", &entry)
+                .map_err(|error| error.to_string())?,
+            CoreEvent::HistoryUpdated(history) => app
+                .emit("history-updated", &history)
+                .map_err(|error| error.to_string())?,
+            CoreEvent::ViewCleared => app
+                .emit("view-cleared", ())
+                .map_err(|error| error.to_string())?,
+            CoreEvent::SessionsUpdated(sessions) => app
+                .emit("sessions-updated", &sessions)
+                .map_err(|error| error.to_string())?,
+            CoreEvent::SessionSwitched {
+                session_id,
+                title,
+                entries,
+            } => app
+                .emit(
+                    "session-switched",
+                    &SessionSwitchedPayload {
+                        session_id,
+                        title,
+                        entries,
+                    },
+                )
+                .map_err(|error| error.to_string())?,
+        }
     }
-    entries
+    Ok(())
 }
 
 #[tauri::command]
@@ -79,11 +80,15 @@ fn snapshot(
     window: tauri::WebviewWindow,
 ) -> Result<Snapshot, String> {
     let state = state.lock().map_err(|_| "state poisoned".to_string())?;
+    let core = state.plato.snapshot()?;
     Ok(Snapshot {
-        title: state.title.clone(),
-        entries: state.entries.clone(),
-        history: state.history.clone(),
+        title: core.title,
+        entries: core.entries,
+        history: core.history,
         fullscreen: window.is_fullscreen().unwrap_or(false),
+        session_id: core.session_id,
+        sessions: core.sessions,
+        commands: core.commands,
     })
 }
 
@@ -93,37 +98,22 @@ fn submit_input(
     state: tauri::State<'_, Mutex<AppState>>,
     text: String,
 ) -> Result<(), String> {
-    let (entry, history) = {
+    let events = {
         let mut state = state.lock().map_err(|_| "state poisoned".to_string())?;
-        let id = state.next_id;
-        state.next_id += 1;
-        let entry = Entry {
-            id,
-            kind: EntryKind::User,
-            content: text.clone(),
-        };
-        state.entries.push(entry.clone());
-        if state.history.last().map(|last| last != &text).unwrap_or(true) {
-            state.history.push(text);
-        }
-        (entry, state.history.clone())
+        state.plato.submit(text)?
     };
-    app.emit("entry-added", &entry)
-        .map_err(|error| error.to_string())?;
-    app.emit("history-updated", &history)
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    emit_events(&app, events)
 }
 
 #[tauri::command]
 fn clear_view(app: tauri::AppHandle, state: tauri::State<'_, Mutex<AppState>>) -> Result<(), String> {
-    {
-        let mut state = state.lock().map_err(|_| "state poisoned".to_string())?;
-        state.entries.clear();
-    }
-    app.emit("view-cleared", ())
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    let events = {
+        let state = state.lock().map_err(|_| "state poisoned".to_string())?;
+        let mut events = Vec::new();
+        state.plato.clear_view(&mut events);
+        events
+    };
+    emit_events(&app, events)
 }
 
 #[tauri::command]
@@ -208,7 +198,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ],
     )?;
 
-    let hide_window = MenuItem::with_id(app, "hide-window", "Hide Window", true, Some("CmdOrCtrl+W"))?;
+    let hide_window =
+        MenuItem::with_id(app, "hide-window", "Hide Window", true, Some("CmdOrCtrl+W"))?;
     let window_menu = Submenu::with_items(
         app,
         "Window",
@@ -240,27 +231,7 @@ pub fn run() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok());
 
-    let (entries, next_id) = match fake_count {
-        Some(count) => {
-            let entries = fake_entries(count);
-            let next_id = entries.len() as u64 + 1;
-            (entries, next_id)
-        }
-        None => (Vec::new(), 1),
-    };
-
-    let state = AppState {
-        title: "new session".to_string(),
-        entries,
-        history: Vec::new(),
-        next_id,
-        started,
-        timing,
-        reopen_started: None,
-    };
-
     let app = tauri::Builder::default()
-        .manage(Mutex::new(state))
         .menu(move |app| {
             let menu = build_menu(app);
             if timing {
@@ -271,7 +242,28 @@ pub fn run() {
             }
             menu
         })
-        .setup(move |_app| {
+        .setup(move |app| {
+            let path_override = std::env::var("PLATO_DB_PATH").ok().filter(|p| !p.trim().is_empty());
+            let conn = match path_override {
+                Some(path) => storage::open(Path::new(&path))?,
+                None if fake_count.is_some() => storage::open_in_memory()?,
+                None => {
+                    let dir = app.path().app_data_dir()?;
+                    storage::open(&dir.join("plato.db"))?
+                }
+            };
+            let mut plato = Plato::new(conn).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            if let Some(count) = fake_count {
+                plato
+                    .seed_fake_entries(count)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            }
+            app.manage(Mutex::new(AppState {
+                plato,
+                started,
+                timing,
+                reopen_started: None,
+            }));
             if timing {
                 eprintln!(
                     "PLATO_BOOT setup_ms={:.1}",

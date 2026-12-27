@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import type { Entry } from "./types";
+  import type { CommandInfo, Entry, SessionSummary } from "./types";
 
   const LINE_HEIGHT = 20;
   const ENTRY_GAP = 6;
@@ -12,6 +12,9 @@
   let {
     entries,
     history,
+    sessionId,
+    sessions,
+    commands,
     onSubmit,
     onClear,
     onHide,
@@ -19,11 +22,21 @@
   }: {
     entries: Entry[];
     history: string[];
+    sessionId: number;
+    sessions: SessionSummary[];
+    commands: CommandInfo[];
     onSubmit: (text: string) => void | Promise<void>;
     onClear: () => void | Promise<void>;
     onHide: () => void | Promise<void>;
     onPromptReady?: () => void;
   } = $props();
+
+  interface AutocompleteItem {
+    value: string;
+    label: string;
+    description: string;
+    run: string;
+  }
 
   let scroller = $state<HTMLDivElement | null>(null);
   let innerEl = $state<HTMLDivElement | null>(null);
@@ -48,6 +61,8 @@
   let selectionRects = $state<Array<{ left: number; top: number; width: number; height: number }>>([]);
   let windowFocused = $state(true);
   let cursorVisible = $state(true);
+  let autocompleteDismissed = $state(false);
+  let autocompleteIndex = $state(0);
 
   let historyIndex = 0;
   let historyLen = 0;
@@ -55,10 +70,57 @@
   let composing = false;
   let blinkTimer: ReturnType<typeof setTimeout> | undefined;
   let destroyed = false;
+  let autocompleteKey = "";
+  let lastSessionId = -1;
 
   const measured = new Map<number, number>();
 
   let hasSelection = $derived(selStart !== selEnd);
+
+  let autocomplete = $derived.by(() => {
+    if (autocompleteDismissed) return { key: "", items: [] as AutocompleteItem[] };
+    const value = prompt;
+    if (!value.startsWith("/") || value.includes("\n")) {
+      return { key: "", items: [] as AutocompleteItem[] };
+    }
+    const space = value.search(/\s/);
+    if (space < 0) {
+      const query = value.slice(1).toLowerCase();
+      const items: AutocompleteItem[] = commands
+        .filter((command) => command.name.slice(1).toLowerCase().startsWith(query))
+        .map((command) => ({
+          value: `${command.name} `,
+          label: command.arguments ? `${command.name} ${command.arguments}` : command.name,
+          description: command.help,
+          run: command.name,
+        }));
+      return { key: `cmd:${value}`, items };
+    }
+    const name = value.slice(0, space);
+    const command = commands.find((item) => item.name === name);
+    if (!command || command.completes !== "session-titles") {
+      return { key: "", items: [] as AutocompleteItem[] };
+    }
+    const query = value.slice(space).trim().toLowerCase();
+    const items: AutocompleteItem[] = [...sessions]
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+      .filter((session) => session.title.toLowerCase().startsWith(query))
+      .map((session) => ({
+        value: `${name} ${session.title}`,
+        label: session.title,
+        description: `session #${session.id}${session.id === sessionId ? " (current)" : ""}`,
+        run: `${name} ${session.title}`,
+      }));
+    return { key: `arg:${value}:${sessions.map((s) => s.id).join(",")}`, items };
+  });
+
+  let autocompleteOpen = $derived(autocomplete.items.length > 0);
+  let selectedIndex = $derived(
+    autocompleteOpen
+      ? Math.min(Math.max(0, autocompleteIndex), autocomplete.items.length - 1)
+      : 0,
+  );
+  let autocompleteHeight = $derived(autocompleteOpen ? autocomplete.items.length * LINE_HEIGHT : 0);
 
   function columnsFor(width: number, ch: number, prefixed: boolean): number {
     const usable = Math.max(ch, width - (prefixed ? PREFIX_COLS * ch : 0));
@@ -97,7 +159,9 @@
     return result;
   });
 
-  let totalHeight = $derived(offsets[entries.length] + promptHeight);
+  let totalHeight = $derived(
+    offsets[entries.length] + promptHeight + autocompleteHeight,
+  );
 
   function lowerBoundBottom(offs: number[], n: number, value: number): number {
     let lo = 0;
@@ -414,6 +478,7 @@
   function handleInput() {
     if (!textarea) return;
     prompt = textarea.value;
+    autocompleteDismissed = false;
     resetInputScroll();
     syncSelection();
     restartBlink();
@@ -447,30 +512,58 @@
       void onClear();
       return;
     }
-    if (key === "Enter" && !shift) {
+    if (key === "Escape" && autocompleteOpen) {
       event.preventDefault();
-      submitPrompt();
-      return;
-    }
-    if (key === "ArrowUp" && !meta && !ctrl && !alt && !shift) {
-      event.preventDefault();
-      void stepHistory(-1);
-      return;
-    }
-    if (key === "ArrowDown" && !meta && !ctrl && !alt && !shift) {
-      event.preventDefault();
-      void stepHistory(1);
+      autocompleteDismissed = true;
+      autocompleteIndex = 0;
       return;
     }
     if (key === "Tab" && !meta && !ctrl && !alt) {
       event.preventDefault();
+      if (autocompleteOpen) acceptAutocomplete();
+      return;
+    }
+    if (key === "Enter" && !shift) {
+      event.preventDefault();
+      if (autocompleteOpen) {
+        const item = autocomplete.items[selectedIndex];
+        if (item) submitPrompt(item.run);
+      } else {
+        submitPrompt();
+      }
+      return;
+    }
+    if (key === "ArrowUp" && !meta && !ctrl && !alt && !shift) {
+      event.preventDefault();
+      if (autocompleteOpen) moveAutocomplete(-1);
+      else void stepHistory(-1);
+      return;
+    }
+    if (key === "ArrowDown" && !meta && !ctrl && !alt && !shift) {
+      event.preventDefault();
+      if (autocompleteOpen) moveAutocomplete(1);
+      else void stepHistory(1);
+      return;
     }
   }
 
-  function submitPrompt() {
+  function moveAutocomplete(delta: number) {
+    const count = autocomplete.items.length;
+    if (count === 0) return;
+    autocompleteIndex = (selectedIndex + delta + count) % count;
+  }
+
+  function acceptAutocomplete() {
+    const item = autocomplete.items[selectedIndex];
+    if (!item) return;
+    autocompleteDismissed = false;
+    void setPrompt(item.value);
+  }
+
+  function submitPrompt(override?: string) {
     if (!textarea) return;
     syncSelection();
-    const text = prompt;
+    const text = override ?? prompt;
     if (text.trim().length === 0) {
       restartBlink();
       return;
@@ -485,12 +578,15 @@
     resetInputScroll();
     historyIndex = history.length;
     draft = "";
+    autocompleteDismissed = false;
+    autocompleteIndex = 0;
     restartBlink();
     textarea.focus({ preventScroll: true });
   }
 
-  async function setPrompt(value: string) {
+  async function setPrompt(value: string, keepAutocomplete = true) {
     prompt = value;
+    autocompleteDismissed = !keepAutocomplete;
     await tick();
     if (!textarea) return;
     if (textarea.value !== value) textarea.value = value;
@@ -514,7 +610,7 @@
       historyIndex++;
     }
     const next = historyIndex >= len ? draft : history[historyIndex];
-    await setPrompt(next);
+    await setPrompt(next, false);
   }
 
   function handleStreamPointerDown(event: PointerEvent) {
@@ -548,6 +644,28 @@
       historyIndex = wasAtEnd ? len : Math.min(historyIndex, len);
       historyLen = len;
     }
+  });
+
+  // A changed query starts at the first autocomplete item.
+  $effect(() => {
+    const key = autocomplete.key;
+    if (key !== autocompleteKey) {
+      autocompleteKey = key;
+      autocompleteIndex = 0;
+    }
+  });
+
+  // Switching sessions reloads the stream at the bottom.
+  $effect(() => {
+    const id = sessionId;
+    if (id === lastSessionId) return;
+    lastSessionId = id;
+    atBottom = true;
+    tick().then(() => {
+      if (!scroller) return;
+      scroller.scrollTop = scroller.scrollHeight;
+      scrollTop = scroller.scrollTop;
+    });
   });
 
   // Cursor geometry follows the drawn text, selection and width.
@@ -710,6 +828,26 @@
           </div>
         </div>
       </div>
+
+      {#if autocompleteOpen}
+        <div
+          class="autocomplete"
+          role="listbox"
+          style="top: {offsets[entries.length] + promptHeight - BOTTOM_PAD}px"
+        >
+          {#each autocomplete.items as item, i (`${autocomplete.key}:${i}`)}
+            <div
+              class={i === selectedIndex ? "autocomplete-item selected" : "autocomplete-item"}
+              role="option"
+              aria-selected={i === selectedIndex}
+            >
+              <span class="autocomplete-marker">{i === selectedIndex ? "›" : " "}</span>
+              <span class="autocomplete-label">{item.label}</span>
+              <span class="autocomplete-desc">{item.description}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   </div>
 </div>

@@ -4,6 +4,30 @@ export interface Entry {
   id: number;
   kind: EntryKind;
   content: string;
+  status?: string;
+}
+
+export interface CommandInfo {
+  name: string;
+  arguments: string;
+  help: string;
+  canRunDuringResponse: boolean;
+  completes: string | null;
+}
+
+export interface SessionSummary {
+  id: number;
+  title: string;
+  goal: string;
+  phase: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionSwitched {
+  sessionId: number;
+  title: string;
+  entries: Entry[];
 }
 
 export interface Snapshot {
@@ -11,6 +35,9 @@ export interface Snapshot {
   entries: Entry[];
   history: string[];
   fullscreen: boolean;
+  sessionId: number;
+  sessions: SessionSummary[];
+  commands: CommandInfo[];
 }
 
 export type Unlisten = () => void;
@@ -26,4 +53,6 @@ export interface Backend {
   onHistoryUpdated(callback: (history: string[]) => void): Promise<Unlisten>;
   onViewCleared(callback: () => void): Promise<Unlisten>;
   onWindowState(callback: (fullscreen: boolean) => void): Promise<Unlisten>;
+  onSessionsUpdated(callback: (sessions: SessionSummary[]) => void): Promise<Unlisten>;
+  onSessionSwitched(callback: (payload: SessionSwitched) => void): Promise<Unlisten>;
 }

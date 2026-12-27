@@ -280,6 +280,56 @@ body {
   color: transparent;
 }
 
+/* Autocomplete: a minimal list directly under the prompt, part of the stream. */
+.autocomplete {
+  position: absolute;
+  left: 2ch;
+  right: 0;
+  z-index: 1;
+}
+
+.autocomplete-item {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  height: var(--line-height);
+  line-height: var(--line-height);
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--dim);
+}
+
+.autocomplete-marker {
+  flex: 0 0 auto;
+  width: 1ch;
+  color: var(--dim);
+}
+
+.autocomplete-label {
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.autocomplete-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dim);
+}
+
+.autocomplete-item.selected .autocomplete-marker {
+  color: var(--accent);
+}
+
+.autocomplete-item.selected .autocomplete-label {
+  color: var(--fg);
+}
+
+.autocomplete-item.selected .autocomplete-desc {
+  color: var(--fg);
+}
+
 .measure-glyph {
   position: absolute;
   top: 0;
