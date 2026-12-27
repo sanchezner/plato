@@ -1,0 +1,290 @@
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0e1012;
+  --fg: #e3dfd6;
+  --dim: #77746d;
+  --accent: #e8a45c;
+  --error: #f07178;
+  --selection: rgba(232, 164, 92, 0.28);
+  --font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  --font-size: 13px;
+  --line-height: 20px;
+  --entry-gap: 6px;
+  --bottom-pad: 12px;
+  --pad-x: 8px;
+  --header-height: 28px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+body {
+  font-family: var(--font);
+  font-size: var(--font-size);
+  font-weight: 400;
+  line-height: var(--line-height);
+  color: var(--fg);
+  font-variant-ligatures: none;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* Header: one plain line on the same row as the macOS window buttons. */
+.header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  height: var(--header-height);
+  padding: 4px var(--pad-x) 0 80px;
+  background: var(--bg);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.app.fullscreen .header {
+  padding-left: var(--pad-x);
+}
+
+.header > * {
+  pointer-events: none;
+}
+
+.header-line {
+  display: flex;
+  align-items: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  line-height: var(--line-height);
+}
+
+.header-prefix {
+  flex: 0 0 auto;
+  white-space: pre;
+}
+
+.header-session {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.accent {
+  color: var(--accent);
+}
+
+.terminal {
+  position: absolute;
+  top: var(--header-height);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+
+.stream {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 var(--pad-x);
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.stream::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.stream-inner {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Stream entries */
+.entry {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding-bottom: var(--entry-gap);
+}
+
+.entry-grid {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+}
+
+.entry.agent .entry-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.prefix {
+  white-space: pre;
+  color: var(--accent);
+}
+
+.entry.system .prefix,
+.entry.system .content {
+  color: var(--dim);
+}
+
+.entry.error .prefix,
+.entry.error .content {
+  color: var(--error);
+}
+
+.content {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Prompt: drawn text, block cursor and the invisible input surface. */
+.prompt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding-bottom: var(--bottom-pad);
+}
+
+.prompt-grid {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+}
+
+.prompt-prefix {
+  white-space: pre;
+  color: var(--accent);
+}
+
+.prompt-content {
+  position: relative;
+  min-width: 0;
+}
+
+.drawn {
+  position: relative;
+  min-height: var(--line-height);
+}
+
+.selection-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.selection-rect {
+  position: absolute;
+  background: var(--selection);
+}
+
+.text {
+  position: relative;
+  z-index: 1;
+  min-height: var(--line-height);
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.text-content,
+.eol {
+  white-space: pre-wrap;
+}
+
+.cursor {
+  position: absolute;
+  z-index: 2;
+  background: #ffffff;
+  mix-blend-mode: difference;
+  pointer-events: none;
+}
+
+.cursor.blink-off {
+  opacity: 0;
+}
+
+.input {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: transparent;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  appearance: none;
+  -webkit-appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.input::selection {
+  background: transparent;
+  color: transparent;
+}
+
+.measure-glyph {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  white-space: pre;
+  pointer-events: none;
+}
